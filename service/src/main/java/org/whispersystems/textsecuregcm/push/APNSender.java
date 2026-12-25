@@ -27,14 +27,12 @@ import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.whispersystems.textsecuregcm.configuration.ApnConfiguration;
-import org.whispersystems.textsecuregcm.configuration.VoipApnConfiguration;
 
 public class APNSender implements Managed, PushNotificationSender {
 
@@ -42,7 +40,6 @@ public class APNSender implements Managed, PushNotificationSender {
   private final String bundleId;
   private final String voipBundleId;
   private final ApnsClient apnsClient;
-  private final ApnsClient voipApnsClient;
 
   @VisibleForTesting
   static final String APN_NSE_NOTIFICATION_PAYLOAD = new SimpleApnsPayloadBuilder()
@@ -72,29 +69,13 @@ public class APNSender implements Managed, PushNotificationSender {
     this.bundleId = configuration.bundleId();
     this.voipBundleId = configuration.bundleId() + ".voip";
 
-    // Regular APN client using signing key
+    // Use token authentication for both regular and VoIP pushes.
     this.apnsClient = new ApnsClientBuilder().setSigningKey(
             ApnsSigningKey.loadFromInputStream(new ByteArrayInputStream(configuration.signingKey().value().getBytes()),
                 configuration.teamId().value(), configuration.keyId().value()))
         .setTrustedServerCertificateChain(getClass().getResourceAsStream(APNS_CA_FILENAME))
         .setApnsServer(configuration.sandbox() ? ApnsClientBuilder.DEVELOPMENT_APNS_HOST : ApnsClientBuilder.PRODUCTION_APNS_HOST)
         .build();
-
-    // VoIP APN client using certificate
-    if (configuration.voip() != null) {
-      final VoipApnConfiguration voipConfig = configuration.voip();
-
-      // Decode base64 certificate file
-      final byte[] certificateBytes = Base64.getDecoder().decode(voipConfig.certificateFile().value());
-
-      this.voipApnsClient = new ApnsClientBuilder()
-          .setClientCredentials(new ByteArrayInputStream(certificateBytes), voipConfig.certificatePassword().value())
-          .setTrustedServerCertificateChain(getClass().getResourceAsStream(APNS_CA_FILENAME))
-          .setApnsServer(configuration.sandbox() ? ApnsClientBuilder.DEVELOPMENT_APNS_HOST : ApnsClientBuilder.PRODUCTION_APNS_HOST)
-          .build();
-    } else {
-      this.voipApnsClient = null;
-    }
   }
 
   @VisibleForTesting
@@ -102,17 +83,7 @@ public class APNSender implements Managed, PushNotificationSender {
     this.executor = executor;
     this.apnsClient = apnsClient;
     this.bundleId = bundleId;
-    this.voipBundleId = bundleId; // Use same bundle ID for VOIP as main app
-    this.voipApnsClient = null; // For testing, VoIP client not needed
-  }
-
-  @VisibleForTesting
-  public APNSender(ExecutorService executor, ApnsClient apnsClient, ApnsClient voipApnsClient, String bundleId) {
-    this.executor = executor;
-    this.apnsClient = apnsClient;
-    this.voipApnsClient = voipApnsClient;
-    this.bundleId = bundleId;
-    this.voipBundleId = bundleId; // Use same bundle ID for VOIP as main app
+    this.voipBundleId = bundleId + ".voip";
   }
 
   @Override
@@ -172,13 +143,6 @@ public class APNSender implements Managed, PushNotificationSender {
     final String targetBundleId = (notification.tokenType() == PushNotification.TokenType.VOIP_APN)
         ? voipBundleId : bundleId;
 
-    final ApnsClient targetClient = (notification.tokenType() == PushNotification.TokenType.VOIP_APN)
-        ? voipApnsClient : apnsClient;
-
-    if (targetClient == null) {
-      throw new IllegalStateException("VoIP APN client not configured for VoIP notifications");
-    }
-
     final Instant start = Instant.now();
 
     final String notificationTypeStr = notification.notificationType().name();
@@ -196,7 +160,7 @@ public class APNSender implements Managed, PushNotificationSender {
           notificationTypeStr, tokenTypeStr, deviceTokenPrefix, targetBundleId, payload, pushType);
     }
 
-    return targetClient.sendNotification(new SimpleApnsPushNotification(notification.deviceToken(),
+    return apnsClient.sendNotification(new SimpleApnsPushNotification(notification.deviceToken(),
         targetBundleId,
         payload,
         MAX_EXPIRATION,
@@ -247,8 +211,5 @@ public class APNSender implements Managed, PushNotificationSender {
   @Override
   public void stop() {
     this.apnsClient.close().join();
-    if (this.voipApnsClient != null) {
-      this.voipApnsClient.close().join();
-    }
   }
 }

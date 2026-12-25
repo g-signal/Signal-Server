@@ -20,6 +20,7 @@ import com.eatthepath.pushy.apns.PushNotificationResponse;
 import com.eatthepath.pushy.apns.PushType;
 import com.eatthepath.pushy.apns.util.SimpleApnsPushNotification;
 import com.eatthepath.pushy.apns.util.concurrent.PushNotificationFuture;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
@@ -56,6 +57,28 @@ class APNSenderTest {
 
     when(destinationAccount.getDevice(Device.PRIMARY_ID)).thenReturn(Optional.of(destinationDevice));
     when(destinationDevice.getApnId()).thenReturn(DESTINATION_DEVICE_TOKEN);
+  }
+
+  @Test
+  void testVoipCallUsesSharedApnsClient() throws IOException {
+    PushNotificationResponse<SimpleApnsPushNotification> response = mock(PushNotificationResponse.class);
+    when(response.isAccepted()).thenReturn(true);
+    when(apnsClient.sendNotification(any(SimpleApnsPushNotification.class)))
+        .thenAnswer(
+            (Answer) invocationOnMock -> new MockPushNotificationFuture<>(invocationOnMock.getArgument(0), response));
+
+    final PushNotification call = new PushNotification(DESTINATION_DEVICE_TOKEN, PushNotification.TokenType.VOIP_APN,
+        PushNotification.NotificationType.VOIP_CALL_INCOMING, "relay-id", destinationAccount, destinationDevice, true);
+    apnSender.sendNotification(call).join();
+
+    final ArgumentCaptor<SimpleApnsPushNotification> notification = ArgumentCaptor.forClass(SimpleApnsPushNotification.class);
+    verify(apnsClient).sendNotification(notification.capture());
+    assertThat(notification.getValue().getToken()).isEqualTo(DESTINATION_DEVICE_TOKEN);
+    assertThat(notification.getValue().getTopic()).isEqualTo(BUNDLE_ID + ".voip");
+    assertThat(notification.getValue().getPushType()).isEqualTo(PushType.VOIP);
+    assertThat(notification.getValue().getPriority()).isEqualTo(DeliveryPriority.IMMEDIATE);
+    final var payload = new ObjectMapper().readTree(notification.getValue().getPayload());
+    assertThat(payload.path("CallMessageRelayPayload").asText()).isEqualTo("relay-id");
   }
 
   @ParameterizedTest
